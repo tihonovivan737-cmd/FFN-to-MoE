@@ -1,0 +1,8 @@
+llama.cpp/
+build/
+.venv/
+run*/
+__pycache__/
+*.gguf
+*.pt
+*.f32

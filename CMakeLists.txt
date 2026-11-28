@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.18)
+project(ffn_capture LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_subdirectory(llama.cpp)
+add_executable(capture capture.cpp)
+target_link_libraries(capture PRIVATE llama ggml)
