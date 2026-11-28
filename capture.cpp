@@ -63,6 +63,9 @@ int main(int argc, char **argv) {
     if (!input) return 2;
     uint32_t size;
     int docs = 0;
+    const auto total = std::filesystem::file_size(argv[2]);
+    uint64_t consumed = 0;
+    int previous_percent = -1;
     while (input.read(reinterpret_cast<char *>(&size), 4)) {
         if (!size || size > 131072) return 2;
         std::string doc(size, ' ');
@@ -80,8 +83,18 @@ int main(int argc, char **argv) {
         llama_synchronize(ctx);
         for (int i=c.stride-1; i<layers; i+=c.stride)
             if (c.hits[i] != 1) throw std::runtime_error("missing or duplicated FFN input in backend graph: layer "+std::to_string(i));
-        if (++docs % 100 == 0) std::fprintf(stderr, "%d documents\n", docs);
+        ++docs;
+        consumed += sizeof(size) + size;
+        int percent = static_cast<int>(100.0 * consumed / total);
+        if (percent != previous_percent) {
+            int filled = std::min(20, percent / 5);
+            std::fprintf(stderr, "\rCapture %s [%s%s] %3d%%  %d docs",
+                         argv[2], std::string(filled, '#').c_str(),
+                         std::string(20-filled, '-').c_str(), percent, docs);
+            previous_percent = percent;
+        }
     }
+    std::fputc('\n', stderr);
     llama_free(ctx);
     llama_model_free(model);
     llama_backend_free();

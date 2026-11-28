@@ -12,7 +12,7 @@ if [[ ! -d llama.cpp ]]; then
 fi
 python3 -m venv .venv --system-site-packages
 source .venv/bin/activate
-python -m pip install torch datasets numpy ./llama.cpp/gguf-py
+python -m pip install torch datasets numpy tqdm ./llama.cpp/gguf-py
 python -c 'import torch; assert torch.cuda.device_count() >= 2, "two visible CUDA devices required"'
 python patch_backend.py
 cmake -S . -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build/bin"

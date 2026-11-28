@@ -1,5 +1,6 @@
 """Fit and score one frozen Q8 FFN at a time."""
 import argparse
+from tqdm import tqdm
 import json
 import math
 from pathlib import Path
@@ -39,7 +40,7 @@ def inputs(file, width):
 def fit_layer(m, x, test, index, epochs):
     order = mixed_groups(m, x, index)
     targets, dots, norms = [], [], []
-    for batch in x.split(128):
+    for batch in tqdm(x.split(128), desc="Router targets", unit="batch", leave=False):
         _, y, c = details(m, batch.cuda().half(), order)
         e = (c-y[:, None]).square().mean(-1)
         targets.append(-(e-e.mean(1, keepdim=True))/e.std(1, keepdim=True).clamp_min(1e-8))
@@ -48,8 +49,8 @@ def fit_layer(m, x, test, index, epochs):
     target = torch.cat(targets)
     router = torch.nn.Linear(x.shape[1], 5, device="cuda")
     opt = torch.optim.AdamW(router.parameters(), lr=.001)
-    for _ in range(epochs):
-        for ix in torch.randperm(len(x)).split(512):
+    for epoch in range(epochs):
+        for ix in tqdm(torch.randperm(len(x)).split(512), desc=f"Layer {index+1} router {epoch+1}/{epochs}", unit="batch", leave=False):
             opt.zero_grad()
             F.mse_loss(router(normalize(x[ix].cuda())), target[ix.cuda()]).backward()
             opt.step()
@@ -68,15 +69,15 @@ def fit_layer(m, x, test, index, epochs):
             ix = route == j
             result[ix] = result[ix] + (z[ix].float() @ a[j]) @ b[j] + bias[j]
         return result
-    for _ in range(3):
-        for ix in torch.randperm(len(x)).split(256):
+    for epoch in range(3):
+        for ix in tqdm(torch.randperm(len(x)).split(256), desc=f"Layer {index+1} correction {epoch+1}/3", unit="batch", leave=False):
             z, y, c = details(m, x[ix].cuda().half(), order)
             opt.zero_grad()
             F.mse_loss(predict(z, c, routes[ix.cuda()]), y).backward()
             opt.step()
     err = energy = correct = 0
     with torch.no_grad():
-        for batch in test.split(128):
+        for batch in tqdm(test.split(128), desc="Evaluation", unit="batch", leave=False):
             v = batch.cuda()
             z, y, c = details(m, v.half(), order)
             route = router(normalize(v)).argmax(-1)
@@ -102,7 +103,7 @@ def main():
     files = sorted((args.run/"train").glob("*.f32"), key=lambda f:int(f.stem))
     if not files or args.epochs < 1:
         p.error("capture training activations first and choose positive epochs")
-    for file in files:
+    for file in tqdm(files, desc="Training layers", unit="layer"):
         layer = int(file.stem)
         m = load_ffn(tensors, layer)
         x = inputs(file, m.up_proj.in_features)

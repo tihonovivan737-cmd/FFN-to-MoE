@@ -1,5 +1,6 @@
 """Create a private-layout Q8 GGUF copy and matching per-layer router files."""
 import argparse
+from tqdm import tqdm
 import shutil
 from pathlib import Path
 import numpy as np
@@ -16,12 +17,14 @@ def main():
     root = args.run/"packed"
     root.mkdir(exist_ok=False)
     dst = root/"routed.gguf"
-    shutil.copyfile(args.model, dst)
+    with args.model.open("rb") as source, dst.open("wb") as dest:
+        with tqdm.wrapattr(dest, "write", total=args.model.stat().st_size, desc="Copy GGUF") as progress:
+            shutil.copyfileobj(source, progress, length=8*1024*1024)
     files = sorted(args.run.glob("layer-*.pt"))
     if not files:
         raise ValueError("No trained layers")
     with dst.open("r+b") as out:
-        for file in files:
+        for file in tqdm(files, desc="Export", unit="layer"):
             idx = int(file.stem.split("-")[1])
             s = torch.load(file, map_location="cpu", weights_only=True)
             groups = [v.numpy() for v in s["order"]]

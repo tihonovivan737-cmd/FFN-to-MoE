@@ -1,5 +1,6 @@
 """Stream distinct documents, balance tasks and reserve independent sources."""
 import argparse
+from tqdm import tqdm
 import hashlib
 import json
 from pathlib import Path
@@ -38,6 +39,7 @@ def main():
                     stream = load_dataset(repo, config, split="train", streaming=True)
                     pool.append((repo, fields, iter(stream.shuffle(seed=42, buffer_size=512))))
             count = 0
+            bar = tqdm(total=target, desc=f"{split}/{domain}", unit="doc")
             while count < target and pool:
                 for source in pool.copy():
                     repo, fields, stream = source
@@ -52,8 +54,10 @@ def main():
                     seen.add(key)
                     rows.append(dict(source=repo, domain=domain, text=value[:8192]))
                     count += 1
+                    bar.update(1)
                     if count == target:
                         break
+            bar.close()
             if count != target:
                 raise RuntimeError(f"{domain}: collected {count}/{target}")
         import random

@@ -1,3 +1,4 @@
+from tqdm import tqdm
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -10,12 +11,12 @@ def mixed_groups(m,x,layer):
     size=width//8
     norms=m.down_proj.weight.float().norm(dim=0)
     energy=torch.zeros_like(norms)
-    for part in x.split(512):
+    for part in tqdm(x.split(512), desc="Neuron energy", unit="batch", leave=False):
         energy+=activation(m,part.to(device, dtype=m.up_proj.weight.dtype)).float().square().sum(0)
     ranking=(energy*norms.square()).argsort(descending=True)
     tail=ranking[3*size:]
     counts=torch.zeros(len(tail),len(tail),device=device)
-    for part in x.split(1024):
+    for part in tqdm(x.split(1024), desc="Coactivation", unit="batch", leave=False):
         z=activation(m,part.to(device, dtype=m.up_proj.weight.dtype))[:,tail]
         impact=z.abs()*norms[tail].to(z.dtype)
         active=torch.zeros_like(z).scatter_(1,impact.topk(len(tail)//8,dim=1).indices,1)
@@ -29,7 +30,7 @@ def mixed_groups(m,x,layer):
     group=torch.randperm(len(tail),device=device,generator=gen)//size
     best=group
     best_value=-float("inf")
-    for _ in range(14):
+    for _ in tqdm(range(14), desc="Group assignment", leave=False):
         affinity=corr@F.one_hot(group,5).float()
         value=affinity.gather(1,group[:,None]).sum().item()
         if value>best_value:best,best_value=group,value
