@@ -5,12 +5,30 @@
 #include <map>
 #include <vector>
 #include <algorithm>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <cuda_runtime_api.h>
 
 // Used only by the single-sequence, synchronized decode experiment.
 struct expert_cache {
     std::array<ggml_tensor *,3> shared{}, bank{}, source{};
     std::vector<int> experts, ages;
     int clock = 0;
+    bool packed = false;
+    int device = -1;
+    cudaStream_t stream = nullptr;
+    void * pinned = nullptr;
+    void * device_block = nullptr;
+    size_t stride = 0;
+    std::array<size_t, 3> offsets{}, sizes{};
+
+    static void cuda_check(cudaError_t error) {
+        if (error != cudaSuccess) {
+            std::fprintf(stderr, "CUDA cache error: %s\n", cudaGetErrorString(error));
+            std::abort();
+        }
+    }
 
     void init(int capacity, ggml_backend_buffer_type_t gpu,
               ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down) {
@@ -25,6 +43,44 @@ struct expert_cache {
             shared[j]=ggml_new_tensor_2d(ctx,type,j==2?3*k:h,j==2?h:3*k);
             bank[j]=ggml_new_tensor_3d(ctx,type,j==2?k:h,j==2?h:k,capacity);
         }
+        packed = std::getenv("FFN_PACKED_CACHE") != nullptr;
+        if (packed) {
+            // Packed layout uses a single expert slot for a single transfer.
+            GGML_ASSERT(capacity == 1);
+            const char * name = ggml_backend_dev_name(ggml_backend_buft_get_device(gpu));
+            GGML_ASSERT(std::sscanf(name, "CUDA%d", &device) == 1);
+            cuda_check(cudaSetDevice(device));
+            const size_t alignment = ggml_backend_buft_get_alignment(gpu);
+            for (int j=0; j<3; ++j) {
+                stride = (stride + alignment - 1) / alignment * alignment;
+                offsets[j] = stride;
+                sizes[j] = bank[j]->nb[2];
+                stride += ggml_backend_buft_get_alloc_size(gpu, bank[j]);
+            }
+            auto * shared_ctx = ggml_init({4*ggml_tensor_overhead()+4096,nullptr,true});
+            for (int j=0; j<3; ++j)
+                shared[j] = ggml_dup_tensor(shared_ctx, shared[j]);
+            auto * buf = ggml_backend_alloc_ctx_tensors_from_buft(shared_ctx, gpu);
+            GGML_ASSERT(buf);
+            ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            auto * slots = ggml_backend_buft_alloc_buffer(gpu, stride);
+            GGML_ASSERT(slots);
+            ggml_backend_buffer_set_usage(slots, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            device_block = ggml_backend_buffer_get_base(slots);
+            for (int j=0; j<3; ++j)
+                GGML_ASSERT(ggml_backend_tensor_alloc(slots, bank[j],
+                    static_cast<char *>(device_block)+offsets[j]) == GGML_STATUS_SUCCESS);
+            cuda_check(cudaHostAlloc(&pinned, 5*stride, cudaHostAllocPortable));
+            for (int expert=0; expert<5; ++expert)
+                for (int j=0; j<3; ++j)
+                    std::memcpy(static_cast<char *>(pinned)+expert*stride+offsets[j],
+                        static_cast<const char *>(source[j]->data)+ggml_nbytes(shared[j])+expert*sizes[j],
+                        sizes[j]);
+            cuda_check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+            for (int j=0; j<3; ++j)
+                ggml_backend_tensor_set(shared[j],source[j]->data,0,ggml_nbytes(shared[j]));
+            return;
+        }
         auto * buf=ggml_backend_alloc_ctx_tensors_from_buft(ctx,gpu);
         GGML_ASSERT(buf);
         ggml_backend_buffer_set_usage(buf,GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -38,7 +94,14 @@ struct expert_cache {
         int slot=int(it-experts.begin());
         if (it==experts.end()) {
             slot=int(std::min_element(ages.begin(),ages.end())-ages.begin());
-            for (int j=0; j<3; ++j) {
+            if (packed) {
+                cuda_check(cudaSetDevice(device));
+                cuda_check(cudaMemcpyAsync(device_block, static_cast<char *>(pinned)+expert*stride,
+                    stride, cudaMemcpyHostToDevice, stream));
+                // The dependent ggml CPU node cannot signal a CUDA event to the
+                // scheduler, so completion is required before returning the slot.
+                cuda_check(cudaStreamSynchronize(stream));
+            } else for (int j=0; j<3; ++j) {
                 size_t bytes=bank[j]->nb[2];
                 auto * src=static_cast<const char *>(source[j]->data)
                           +ggml_nbytes(shared[j])+expert*bytes;

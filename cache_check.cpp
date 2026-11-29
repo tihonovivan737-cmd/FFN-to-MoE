@@ -14,7 +14,7 @@ int main(int argc,char **argv) {
     GGML_ASSERT(host);
     for(int j=0;j<3;j++)
         for(size_t i=0;i<ggml_nbytes(src[j]);i++) static_cast<unsigned char*>(src[j]->data)[i]=(i*13+i/97+j)%253;
-    for(int k=1;k<=3;k++){
+    for(int k=1;k<=(std::getenv("FFN_PACKED_CACHE") ? 1 : 3);k++){
         expert_cache cache;
         cache.init(k,ggml_backend_dev_buffer_type(gpu),src[0],src[1],src[2]);
         for(int id:{1,1,3,2,0,4,4,2,0,1}){

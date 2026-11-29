@@ -58,15 +58,19 @@ def main():
     result = {}
     nv.nvmlInit()
     try:
-        for mode in ("resident","trace","lru1","lru2","lru3"):
+        for mode in ("resident","trace","lru1","packed1","lru2","lru3"):
             env = os.environ.copy()
             env.pop("FFN_RAM_SLOTS",None)
             env.pop("FFN_TRACE",None)
+            env.pop("FFN_PACKED_CACHE",None)
             env["FFN_ROUTER_DIR"] = str(packed)
             if mode == "trace":
                 env["FFN_TRACE"] = "1"
             if mode.startswith("lru"):
                 env["FFN_RAM_SLOTS"] = mode[-1]
+            if mode == "packed1":
+                env["FFN_RAM_SLOTS"] = "1"
+                env["FFN_PACKED_CACHE"] = "1"
             prefix = out/mode
             command = ["build/bin/cache-decode",packed/"routed.gguf",prompts,prefix,
                        "-" if mode=="resident" else out/"resident.tokens"]
