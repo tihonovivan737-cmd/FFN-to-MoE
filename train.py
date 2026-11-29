@@ -31,7 +31,7 @@ def normalize(x):
 
 
 def inputs(file, width):
-    data = np.memmap(file, dtype="float32", mode="c")
+    data = np.memmap(file, dtype={".f16": np.float16, ".f32": np.float32}[file.suffix], mode="c")
     if not data.size or data.size % width:
         raise ValueError(f"Invalid activation file {file}")
     return torch.from_numpy(data.reshape(-1, width))
@@ -100,7 +100,9 @@ def main():
     torch.manual_seed(42)
     reader = gguf.GGUFReader(args.model)
     tensors = {t.name:t for t in reader.tensors}
-    files = sorted((args.run/"train").glob("*.f32"), key=lambda f:int(f.stem))
+    directory = args.run/"train"
+    files = list(directory.glob("*.f16")) or list(directory.glob("*.f32"))
+    files.sort(key=lambda f:int(f.stem))
     if not files or args.epochs < 1:
         p.error("capture training activations first and choose positive epochs")
     for file in tqdm(files, desc="Training layers", unit="layer"):

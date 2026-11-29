@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     writer.close()
     for split in ("train","eval"):
         (root/split).mkdir()
-        rng.normal(size=(128,64)).astype("f4").tofile(root/split/"1.f32")
+        rng.normal(size=(128,64)).astype("f2").tofile(root/split/"1.f16")
     for script, opts in [("train.py",["--epochs","2"]), ("export.py",[])]:
         subprocess.run([sys.executable,script,str(model),"--run",work,*opts],check=True)
     assert (root/"packed"/"READY").exists()

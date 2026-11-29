@@ -24,11 +24,13 @@ static bool collect(ggml_tensor * t, bool ask, void * user) {
     if (ask) return true;
     if (t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float)) std::abort();
     std::vector<float> row(t->ne[0]);
+    std::vector<ggml_fp16_t> packed(row.size());
     int n = std::min<int>(8, t->ne[1]);
     for (int i=0; i<n; ++i) {
         int pos = ((2*i+1)*t->ne[1])/(2*n);
         ggml_backend_tensor_get(t, row.data(), pos*t->nb[1], row.size()*sizeof(float));
-        c.files[layer].write(reinterpret_cast<char *>(row.data()), row.size()*sizeof(float));
+        ggml_fp32_to_fp16_row(row.data(), packed.data(), row.size());
+        c.files[layer].write(reinterpret_cast<const char *>(packed.data()), packed.size()*sizeof(ggml_fp16_t));
         if (!c.files[layer]) std::abort();
     }
     c.hits[layer]++;
@@ -51,7 +53,7 @@ int main(int argc, char **argv) {
     for (int i=0; i<layers; ++i) {
         c.files.emplace_back();
         if ((i+1)%c.stride == 0)
-            c.files.back().open(std::filesystem::path(argv[3])/(std::to_string(i)+".f32"), std::ios::binary);
+            c.files.back().open(std::filesystem::path(argv[3])/(std::to_string(i)+".f16"), std::ios::binary);
     }
     auto cp = llama_context_default_params();
     cp.n_ctx = cp.n_batch = cp.n_ubatch = 128;
