@@ -28,7 +28,22 @@ export FFN_ROUTER_DIR
 FFN_ROUTER_DIR="$(realpath "$PACKED")"
 unset FFN_RAM_SLOTS FFN_PACKED_CACHE FFN_OVERLAP_CACHE FFN_TRACE
 python3 patch_backend.py
-cmake -S . -B build -DLLAMA_BUILD_SERVER=ON
+ui_dist=build/llama.cpp/tools/ui/dist
+if [[ -f "$ui_dist/index.html" ]]; then
+    ui_complete=true
+    for asset in manifest.webmanifest sw.js build.json version.json; do
+        [[ -f "$ui_dist/$asset" ]] || ui_complete=false
+    done
+    for pattern in 'bundle*.js' 'bundle*.css' 'workbox*.js'; do
+        compgen -G "$ui_dist/$pattern" > /dev/null || ui_complete=false
+    done
+    if [[ "$ui_complete" == false ]]; then
+        ui_backup="$(mktemp -d "build/llama.cpp/tools/ui/incomplete-dist.XXXXXX")"
+        mv "$ui_dist" "$ui_backup/dist"
+        echo "Неполные UI-файлы сохранены в $ui_backup/dist."
+    fi
+fi
+cmake -S . -B build -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
 cmake --build build --parallel "${JOBS:-4}" --target llama-server
 
 echo "API доступен на http://127.0.0.1:${PORT:-8080}/v1"
