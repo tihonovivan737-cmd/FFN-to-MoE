@@ -11,6 +11,9 @@
 #include <vector>
 
 struct trace_state { std::ofstream file; int doc=0, step=0; };
+static void log_without_debug(ggml_log_level level, const char * text, void *) {
+    if (level != GGML_LOG_LEVEL_DEBUG) std::fputs(text, stderr);
+}
 static bool trace(ggml_tensor * t,bool ask,void * user) {
     int layer; char tail;
     if (std::sscanf(t->name,"expert-route-%d%c",&layer,&tail)!=1) return false;
@@ -25,6 +28,7 @@ static bool trace(ggml_tensor * t,bool ask,void * user) {
 
 int main(int argc,char **argv) {
     if (argc!=5) return 2; // model, prompts directory, output prefix, reference tokens or "-"
+    llama_log_set(log_without_debug, nullptr);
     llama_backend_init();
     ggml_backend_load_all();
     auto mp=llama_model_default_params();
