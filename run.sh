@@ -38,21 +38,4 @@ for split in train eval; do
 done
 python train.py "$MODEL" --run "$RUN" --epochs "${EPOCHS:-16}"
 python export.py "$MODEL" --run "$RUN"
-python - "$RUN" <<'PY'
-import json, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-with (root/"heldout.txt").open("w") as out:
-    for line in (root/"eval.jsonl").open():
-        print(json.loads(line)["text"][:2048], end="\n\n", file=out)
-PY
-for mode in dense routed; do
-    weights="$MODEL"
-    if [[ "$mode" == routed ]]; then
-        export FFN_ROUTER_DIR="$PWD/$RUN/packed"
-        FFN_ROUTER_DIR="$(realpath "$RUN/packed")"
-        weights="$RUN/packed/routed.gguf"
-    fi
-    build/bin/llama-bench -m "$weights" -ngl 999 -sm layer -ts 1,1 -p 0 -n 128 -r 5 -o json > "$RUN/$mode-speed.json"
-    build/bin/llama-perplexity -m "$weights" -ngl 999 -sm layer -ts 1,1 -c 512 -f "$RUN/heldout.txt" 2>&1 | tee "$RUN/$mode-ppl.log"
-done
+MODEL="$MODEL" RUN="$RUN" bash evaluate.sh
