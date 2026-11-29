@@ -6,6 +6,8 @@ set(LLAMA_BUILD_TOOLS ON CACHE BOOL "Build benchmark and perplexity tools" FORCE
 add_subdirectory(llama.cpp)
 add_executable(capture capture.cpp)
 target_link_libraries(capture PRIVATE llama ggml)
+add_executable(choice-eval choice_eval.cpp)
+target_link_libraries(choice-eval PRIVATE llama ggml)
 foreach(tool IN ITEMS llama-bench llama-perplexity)
     if(NOT TARGET ${tool})
         message(FATAL_ERROR "Missing ${tool} in llama.cpp. Run git -C llama.cpp describe --tags --always and check the checkout against b11443.")
