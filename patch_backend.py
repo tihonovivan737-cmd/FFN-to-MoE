@@ -13,5 +13,16 @@ if '#include "routed.hpp"' not in src:
     if (auto * w = router_weights(il, layer.ffn_gate))
         return routed_ffn(ctx0, w, cur, layer.ffn_gate, layer.ffn_up, layer.ffn_down);
 ''')
+old = """if (auto * w = router_weights(il, layer.ffn_gate))
+        return routed_ffn(ctx0, w, cur, layer.ffn_gate, layer.ffn_up, layer.ffn_down);"""
+new = """auto gpu = ggml_backend_dev_buffer_type(model.dev_layer(il));
+    if (auto * w = router_weights(il, gpu))
+        return routed_ffn(ctx0, w, cur, layer.ffn_gate, layer.ffn_up, layer.ffn_down, il, gpu);"""
+if new not in src:
+    if src.count(old) != 1:
+        raise RuntimeError("Unknown router patch revision")
+    src = src.replace(old,new)
+if path.read_text() != src:
     path.write_text(src)
-shutil.copyfile("routed.hpp",root/"routed.hpp")
+for name in ("expert_cache.hpp","routed.hpp"):
+    shutil.copyfile(Path(__file__).with_name(name),root/name)

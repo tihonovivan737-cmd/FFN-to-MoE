@@ -1,5 +1,6 @@
 #pragma once
 #include "gguf.h"
+#include "expert_cache.hpp"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include <cstdlib>
@@ -8,7 +9,7 @@
 #include <string>
 
 // Single-model CLI process. Keep the sidecar tensors alive across graph rebuilds.
-static ggml_context * router_weights(int layer, ggml_tensor * reference) {
+static ggml_context * router_weights(int layer, ggml_backend_buffer_type_t buft) {
     const char * root = std::getenv("FFN_ROUTER_DIR");
     if (!root) return nullptr;
     static std::map<int, ggml_context *> cache;
@@ -25,7 +26,7 @@ static ggml_context * router_weights(int layer, ggml_tensor * reference) {
         auto * dst = ggml_dup_tensor(weights,t);
         ggml_set_name(dst,t->name);
     }
-    auto * buffer = ggml_backend_alloc_ctx_tensors_from_buft(weights,ggml_backend_buffer_get_type(reference->buffer));
+    auto * buffer = ggml_backend_alloc_ctx_tensors_from_buft(weights,buft);
     GGML_ASSERT(buffer);
     ggml_backend_buffer_set_usage(buffer,GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     for (auto * t=ggml_get_first_tensor(weights); t; t=ggml_get_next_tensor(weights,t))
@@ -36,14 +37,32 @@ static ggml_context * router_weights(int layer, ggml_tensor * reference) {
 }
 
 static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor * x,
-                                ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down) {
+                                ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down, int layer, ggml_backend_buffer_type_t gpu) {
     const int64_t h=x->ne[0], n=x->ne[1], k=gate->ne[1]/8, shared=3*k;
     auto param=[&](const char * name){return ggml_get_tensor(w,name);};
     auto * scores=ggml_add(g,ggml_mul_mat(g,param("router"),ggml_rms_norm(g,x,1e-12f)),param("bias"));
-    auto * ids=ggml_reshape_2d(g,ggml_argmax(g,scores),1,n);
+    auto * route=ggml_argmax(g,scores);
+    ggml_format_name(route,"expert-route-%d",layer);
+    auto * ids=ggml_reshape_2d(g,route,1,n);
+    expert_cache * cache=nullptr;
+    ggml_tensor * slots=nullptr;
+    if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
+        int size=std::atoi(value);
+        GGML_ASSERT(size>=1 && size<=3);
+        static std::map<int,expert_cache> caches;
+        cache=&caches[layer];
+        if (cache->experts.empty()) cache->init(size,gpu,gate,up,down);
+        // llama.cpp may reserve graphs before executing the first single token.
+        slots=ggml_reshape_2d(g,ggml_map_custom1(g,route,select_cache_slot,1,cache),1,n);
+    }
     auto project=[&](ggml_tensor * weight, bool optional, bool output, ggml_tensor * input){
         int64_t cols=output ? (optional?k:shared) : h;
         int64_t rows=output ? h : (optional?k:shared);
+        if (cache) {
+            int j=weight==gate?0:(weight==up?1:2);
+            if (!optional) return ggml_mul_mat(g,cache->shared[j],input);
+            return ggml_mul_mat_id(g,cache->bank[j],ggml_reshape_3d(g,input,cols,1,n),slots);
+        }
         size_t pitch=ggml_row_size(weight->type,cols);
         if (!optional) return ggml_mul_mat(g,ggml_view_2d(g,weight,cols,rows,pitch,0),input);
         size_t offset=output ? ggml_row_size(weight->type,shared)*h : ggml_row_size(weight->type,h)*shared;
