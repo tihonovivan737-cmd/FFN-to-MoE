@@ -31,7 +31,7 @@ python -m pip install torch datasets numpy tqdm ./llama.cpp/gguf-py
 python -c 'import torch; assert torch.cuda.device_count() >= 2, "two visible CUDA devices required"'
 python patch_backend.py
 cmake -S . -B build -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER:FILEPATH="$nvcc" -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build/bin"
-cmake --build build --parallel "${JOBS:-4}" --target capture llama-bench llama-perplexity llama-cli
+cmake --build build --parallel "${JOBS:-4}" --target experiment-tools
 python data.py --output "$RUN" --per-domain "${PER_DOMAIN:-4096}" --eval-per-domain "${EVAL_PER_DOMAIN:-256}"
 for split in train eval; do
     build/bin/capture "$MODEL" "$RUN/$split.bin" "$RUN/$split" "$STRIDE"
