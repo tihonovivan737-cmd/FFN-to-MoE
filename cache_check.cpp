@@ -19,6 +19,8 @@ int main(int argc,char **argv) {
         cache.init(k,ggml_backend_dev_buffer_type(gpu),src[0],src[1],src[2]);
         for(int id:{1,1,3,2,0,4,4,2,0,1}){
             int slot=cache.acquire(id);
+            if (std::getenv("FFN_OVERLAP_CACHE"))
+                cache.cuda_check(cudaStreamSynchronize(cache.stream));
             for(int j=0;j<3;j++){
                 size_t bytes=cache.bank[j]->nb[2];
                 std::vector<unsigned char> got(bytes);

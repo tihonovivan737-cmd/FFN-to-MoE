@@ -46,14 +46,21 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     auto * ids=ggml_reshape_2d(g,route,1,n);
     expert_cache * cache=nullptr;
     ggml_tensor * slots=nullptr;
+    const bool overlap=std::getenv("FFN_OVERLAP_CACHE") != nullptr;
     if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
         int size=std::atoi(value);
         GGML_ASSERT(size>=1 && size<=3);
+        GGML_ASSERT(!overlap || (size==1 && std::getenv("FFN_PACKED_CACHE") && n==1));
         static std::map<int,expert_cache> caches;
         cache=&caches[layer];
         if (cache->experts.empty()) cache->init(size,gpu,gate,up,down);
         // llama.cpp may reserve graphs before executing the first single token.
         slots=ggml_reshape_2d(g,ggml_map_custom1(g,route,select_cache_slot,1,cache),1,n);
+    }
+    if (overlap) {
+        GGML_ASSERT(cache);
+        // Force the copy to start before scheduling the shared FFN.
+        x=ggml_add(g,x,ggml_scale(g,ggml_cast(g,slots,GGML_TYPE_F32),0.0f));
     }
     auto project=[&](ggml_tensor * weight, bool optional, bool output, ggml_tensor * input){
         int64_t cols=output ? (optional?k:shared) : h;
@@ -74,6 +81,10 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     };
     auto * z=activate(false);
     auto * base=project(down,false,true,z);
+    if (overlap) {
+        // The optional path waits for both the copy and the shared FFN.
+        slots=ggml_map_custom2(g,slots,base,wait_cache_slot,1,cache);
+    }
     auto * extra=ggml_reshape_2d(g,project(down,true,true,activate(true)),h,n);
     auto * low=ggml_mul_mat_id(g,param("a"),ggml_reshape_3d(g,z,shared,1,n),ids);
     auto * residual=ggml_reshape_2d(g,ggml_mul_mat_id(g,param("b"),low,ids),h,n);

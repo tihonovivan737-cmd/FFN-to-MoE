@@ -98,9 +98,9 @@ struct expert_cache {
                 cuda_check(cudaSetDevice(device));
                 cuda_check(cudaMemcpyAsync(device_block, static_cast<char *>(pinned)+expert*stride,
                     stride, cudaMemcpyHostToDevice, stream));
-                // The dependent ggml CPU node cannot signal a CUDA event to the
-                // scheduler, so completion is required before returning the slot.
-                cuda_check(cudaStreamSynchronize(stream));
+                // The overlap path waits in a separate graph node after shared computation.
+                if (!std::getenv("FFN_OVERLAP_CACHE"))
+                    cuda_check(cudaStreamSynchronize(stream));
             } else for (int j=0; j<3; ++j) {
                 size_t bytes=bank[j]->nb[2];
                 auto * src=static_cast<const char *>(source[j]->data)
@@ -113,6 +113,15 @@ struct expert_cache {
         return slot;
     }
 };
+
+static void wait_cache_slot(ggml_tensor * dst, const ggml_tensor * slot,
+                            const ggml_tensor *, int ith, int, void * userdata) {
+    GGML_ASSERT(ith == 0 && ggml_nelements(slot) == 1);
+    auto & cache = *static_cast<expert_cache *>(userdata);
+    cache.cuda_check(cudaSetDevice(cache.device));
+    cache.cuda_check(cudaStreamSynchronize(cache.stream));
+    *static_cast<int32_t *>(dst->data) = *static_cast<const int32_t *>(slot->data);
+}
 
 static void select_cache_slot(ggml_tensor * dst,const ggml_tensor * route,
                               int ith,int,void * userdata) {
