@@ -15,6 +15,8 @@ struct expert_cache {
     std::array<ggml_tensor *,3> shared{}, bank{}, source{};
     std::vector<int> experts, ages;
     int clock = 0;
+    int expert_count = 5;
+    int top_k = 1;
     bool packed = false;
     int device = -1;
     cudaStream_t stream = nullptr;
@@ -31,22 +33,24 @@ struct expert_cache {
     }
 
     void init(int capacity, ggml_backend_buffer_type_t gpu,
-              ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down) {
+              ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down, int count=5) {
+        expert_count=count;
+        top_k=count/5;
         source = {gate,up,down};
         experts.assign(capacity,-1);
         ages.assign(capacity,0);
         auto * ctx = ggml_init({8*ggml_tensor_overhead()+4096,nullptr,true});
-        const auto h=gate->ne[0], k=gate->ne[1]/8;
+        const auto h=gate->ne[0], k=gate->ne[1]/(8*top_k), shared_width=3*k*top_k, aligned=k/32*32;
         for (int j=0; j<3; ++j) {
             GGML_ASSERT(ggml_backend_buffer_is_host(source[j]->buffer));
             auto type=source[j]->type;
-            shared[j]=ggml_new_tensor_2d(ctx,type,j==2?3*k:h,j==2?h:3*k);
-            bank[j]=ggml_new_tensor_3d(ctx,type,j==2?k:h,j==2?h:k,capacity);
+            shared[j]=ggml_new_tensor_2d(ctx,type,j==2?shared_width:h,j==2?h:shared_width);
+            bank[j]=ggml_new_tensor_3d(ctx,type,j==2?aligned:h,j==2?h:k,capacity);
         }
         packed = std::getenv("FFN_PACKED_CACHE") != nullptr;
         if (packed) {
             // Packed layout uses a single expert slot for a single transfer.
-            GGML_ASSERT(capacity == 1);
+            GGML_ASSERT(capacity == 1 && count==5);
             const char * name = ggml_backend_dev_name(ggml_backend_buft_get_device(gpu));
             GGML_ASSERT(std::sscanf(name, "CUDA%d", &device) == 1);
             cuda_check(cudaSetDevice(device));
@@ -89,7 +93,7 @@ struct expert_cache {
     }
 
     int acquire(int expert) {
-        GGML_ASSERT(expert>=0 && expert<5);
+        GGML_ASSERT(expert>=0 && expert<expert_count);
         auto it=std::find(experts.begin(),experts.end(),expert);
         int slot=int(it-experts.begin());
         if (it==experts.end()) {
@@ -125,7 +129,15 @@ static void wait_cache_slot(ggml_tensor * dst, const ggml_tensor * slot,
 
 static void select_cache_slot(ggml_tensor * dst,const ggml_tensor * route,
                               int ith,int,void * userdata) {
-    GGML_ASSERT(ith==0 && route->type==GGML_TYPE_I32 && ggml_nelements(route)==1);
+    GGML_ASSERT(ith==0 && route->type==GGML_TYPE_I32);
     auto & cache=*static_cast<expert_cache *>(userdata);
-    *static_cast<int32_t *>(dst->data)=cache.acquire(*static_cast<const int32_t *>(route->data));
+    GGML_ASSERT(ggml_nelements(route)==cache.top_k);
+    auto * ids=static_cast<const int32_t *>(route->data);
+    auto * slots=static_cast<int32_t *>(dst->data);
+    // Protect existing members of this whole top-k set from eviction.
+    for (int i=0; i<cache.top_k; ++i) {
+        auto it=std::find(cache.experts.begin(),cache.experts.end(),ids[i]);
+        if (it!=cache.experts.end()) cache.ages[it-cache.experts.begin()]=++cache.clock;
+    }
+    for (int i=0; i<cache.top_k; ++i) slots[i]=cache.acquire(ids[i]);
 }

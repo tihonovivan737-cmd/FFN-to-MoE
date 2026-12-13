@@ -59,15 +59,15 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     ggml_tensor * slots=nullptr;
     const bool overlap=std::getenv("FFN_OVERLAP_CACHE") != nullptr;
     if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
-        GGML_ASSERT(top==1 && "RAM cache only supports 3+1");
+        GGML_ASSERT(n==1 && "RAM cache requires single-token batches");
         int size=std::atoi(value);
-        GGML_ASSERT(size>=1 && size<=3);
+        GGML_ASSERT(size>=top && size<=count);
         GGML_ASSERT(!overlap || (size==1 && std::getenv("FFN_PACKED_CACHE") && n==1));
         static std::map<int,expert_cache> caches;
         cache=&caches[layer];
-        if (cache->experts.empty()) cache->init(size,gpu,gate,up,down);
+        if (cache->experts.empty()) cache->init(size,gpu,gate,up,down,count);
         // llama.cpp may reserve graphs before executing the first single token.
-        slots=ggml_reshape_2d(g,ggml_map_custom1(g,route,select_cache_slot,1,cache),1,n);
+        slots=ggml_reshape_2d(g,ggml_map_custom1(g,route,select_cache_slot,1,cache),top,n);
     }
     if (overlap) {
         GGML_ASSERT(cache);
@@ -80,7 +80,14 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         if (cache) {
             int j=weight==gate?0:(weight==up?1:2);
             if (!optional) return ggml_mul_mat(g,cache->shared[j],input);
-            return ggml_mul_mat_id(g,cache->bank[j],ggml_reshape_3d(g,input,cols,1,n),slots);
+            if (!output) return ggml_mul_mat_id(g,cache->bank[j],ggml_reshape_3d(g,input,cols,1,n),slots);
+            if (aligned==k) return ggml_mul_mat_id(g,cache->bank[j],input,slots);
+            auto slice=[&](int64_t start,int64_t len){
+                return ggml_cont(g,ggml_view_3d(g,input,len,top,n,input->nb[1],input->nb[2],start*input->nb[0]));
+            };
+            auto * main_part=ggml_mul_mat_id(g,cache->bank[j],slice(0,aligned),slots);
+            auto * tail_part=ggml_mul_mat_id(g,param("down_tail"),slice(aligned,k-aligned),ids);
+            return ggml_add(g,main_part,tail_part);
         }
         size_t pitch=ggml_row_size(weight->type,cols);
         if (!optional) return ggml_mul_mat(g,ggml_view_2d(g,weight,cols,rows,pitch,0),input);

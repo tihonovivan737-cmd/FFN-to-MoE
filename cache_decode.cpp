@@ -18,11 +18,11 @@ static bool trace(ggml_tensor * t,bool ask,void * user) {
     int layer; char tail;
     if (std::sscanf(t->name,"expert-route-%d%c",&layer,&tail)!=1) return false;
     if (ask) return true;
-    GGML_ASSERT(t->type==GGML_TYPE_I32 && ggml_nelements(t)==1);
-    int id;
-    ggml_backend_tensor_get(t,&id,0,sizeof(id));
+    GGML_ASSERT(t->type==GGML_TYPE_I32);
+    std::vector<int32_t> ids(ggml_nelements(t));
+    ggml_backend_tensor_get(t,ids.data(),0,ids.size()*sizeof(int32_t));
     auto & s=*static_cast<trace_state *>(user);
-    s.file<<s.doc<<' '<<s.step<<' '<<layer<<' '<<id<<'\n';
+    for (int id:ids) s.file<<s.doc<<' '<<s.step<<' '<<layer<<' '<<id<<'\n';
     return true;
 }
 

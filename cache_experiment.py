@@ -9,34 +9,40 @@ from compare_tasks import measure, nv
 
 
 def simulate(events, layers, prompts):
-    counts = defaultdict(Counter)
+    # Replay the same ordered set of eight experts per layer and token.
+    grouped = defaultdict(list)
     for doc, step, layer, expert in events:
-        if doc < prompts//2:
-            counts[layer][expert] += 1
-    summary = {}
-    for k in (1,2,3):
-        pinned = {l: {e for e,_ in counts[l].most_common(k)} for l in layers}
+        grouped[doc, step, layer].append(expert)
+    if any(len(ids) != 8 or len(set(ids)) != 8 for ids in grouped.values()):
+        raise RuntimeError("Expected eight unique experts per layer and token")
+    results = {}
+    for capacity in (8, 16, 24):
         recent = defaultdict(list)
-        hits = fixed = total = 0
-        for doc, step, layer, expert in events:
+        hits = total = 0
+        for (doc, step, layer), ids in grouped.items():
             history = recent[layer]
             if doc >= prompts//2 and step >= 0:
-                hits += expert in history
-                fixed += expert in pinned[layer]
-                total += 1
-            if expert in history:
-                history.remove(expert)
-            history.insert(0,expert)
-            del history[k:]
-        expected = (prompts-prompts//2)*64*len(layers)
+                hits += sum(e in history for e in ids)
+                total += len(ids)
+            # Touch all hits before introducing misses, as in the actual cache.
+            for e in ids:
+                if e in history:
+                    history.remove(e)
+                    history.insert(0,e)
+            for e in ids:
+                if e in history:
+                    history.remove(e)
+                history.insert(0,e)
+                del history[capacity:]
+        expected = (prompts-prompts//2)*64*len(layers)*8
         if total != expected:
             raise RuntimeError(f"Incomplete decode trace: {total}/{expected}")
-        summary[k] = dict(lru_hit_pct=100*hits/total, fixed_hit_pct=100*fixed/total)
-    return summary
+        results[capacity] = dict(lru_hit_pct=100*hits/total, accesses=total)
+    return results
 
 
 def main():
-    run = Path(os.environ.get("RUN","run-full-fp16")).resolve()
+    run = Path(os.environ.get("RUN","run-64-fp16")).resolve()
     packed = run/"packed"
     if not (packed/"READY").exists():
         raise RuntimeError("Completed routed export required")
@@ -58,7 +64,7 @@ def main():
     result = {}
     nv.nvmlInit()
     try:
-        for mode in ("resident","trace","lru1","packed1","overlap1","lru2","lru3"):
+        for mode in ("resident","trace","lru8","lru16","lru24"):
             env = os.environ.copy()
             env.pop("FFN_RAM_SLOTS",None)
             env.pop("FFN_TRACE",None)
@@ -68,7 +74,7 @@ def main():
             if mode == "trace":
                 env["FFN_TRACE"] = "1"
             if mode.startswith("lru"):
-                env["FFN_RAM_SLOTS"] = mode[-1]
+                env["FFN_RAM_SLOTS"] = mode[3:]
             if mode in ("packed1", "overlap1"):
                 env["FFN_RAM_SLOTS"] = "1"
                 env["FFN_PACKED_CACHE"] = "1"
