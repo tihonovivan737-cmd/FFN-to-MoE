@@ -2,7 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 MODEL=${MODEL:-"$HOME/models/Qwen3.8-27B-Q8_0/Qwen3.8-27B-Q8_0.gguf"}
-RUN=${RUN:-run}
+EXPERT_GROUPS=${EXPERT_GROUPS:-8}
+case "$EXPERT_GROUPS" in
+    8) RUN=${RUN:-run} ;;
+    64) RUN=${RUN:-run-64-fp16} ;;
+    *) echo "EXPERT_GROUPS must be 8 or 64" >&2; exit 1 ;;
+esac
+if [[ -e "$RUN/packed" ]]; then
+    echo "$RUN/packed already exists. Choose a fresh RUN." >&2
+    exit 1
+fi
+unset FFN_RAM_SLOTS FFN_OVERLAP_CACHE FFN_PACKED_CACHE
 STRIDE=${STRIDE:-2}
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1}
 unset FFN_ROUTER_DIR
@@ -32,10 +42,34 @@ python -c 'import torch; assert torch.cuda.device_count() >= 2, "two visible CUD
 python patch_backend.py
 cmake -S . -B build -DGGML_CUDA=ON -DCMAKE_CUDA_COMPILER:FILEPATH="$nvcc" -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build/bin"
 cmake --build build --parallel "${JOBS:-4}" --target experiment-tools
-python data.py --output "$RUN" --per-domain "${PER_DOMAIN:-4096}" --eval-per-domain "${EVAL_PER_DOMAIN:-256}"
-for split in train eval; do
-    build/bin/capture "$MODEL" "$RUN/$split.bin" "$RUN/$split" "$STRIDE"
-done
-python train.py "$MODEL" --run "$RUN" --epochs "${EPOCHS:-16}"
+if [[ -n "${REUSE_FROM:-}" ]]; then
+    # Read the completed Qwen run in place. Never capture into the source directory.
+    python - "$REUSE_FROM" "$STRIDE" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+stride = int(sys.argv[2])
+if not 1 <= stride <= 64:
+    raise ValueError("Invalid stride")
+layers = set(range(stride-1,64,stride))
+for split in ("train", "eval"):
+    files = list((root/split).glob("*.f16"))
+    if {int(f.stem) for f in files} != layers:
+        raise ValueError(f"Missing or incompatible activations in {root/split}. Run without REUSE_FROM.")
+    for f in files:
+        metrics = json.loads((root/f"layer-{f.stem}.json").read_text())
+        if not f.stat().st_size or f.stat().st_size != metrics[split+"_tokens"]*5120*2:
+            raise ValueError(f"Incomplete activations: {f}")
+PY
+    test -s "$REUSE_FROM/eval.jsonl"
+    mkdir "$RUN"
+    cp "$REUSE_FROM/eval.jsonl" "$RUN/eval.jsonl"
+else
+    python data.py --output "$RUN" --per-domain "${PER_DOMAIN:-4096}" --eval-per-domain "${EVAL_PER_DOMAIN:-256}"
+    for split in train eval; do
+        build/bin/capture "$MODEL" "$RUN/$split.bin" "$RUN/$split" "$STRIDE"
+    done
+fi
+python train.py "$MODEL" --run "$RUN" --activations "${REUSE_FROM:-$RUN}" --epochs "${EPOCHS:-16}" --groups "$EXPERT_GROUPS"
 python export.py "$MODEL" --run "$RUN"
 MODEL="$MODEL" RUN="$RUN" bash evaluate.sh

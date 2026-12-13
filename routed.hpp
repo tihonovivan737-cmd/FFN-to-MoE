@@ -38,16 +38,28 @@ static ggml_context * router_weights(int layer, ggml_backend_buffer_type_t buft)
 
 static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor * x,
                                 ggml_tensor * gate, ggml_tensor * up, ggml_tensor * down, int layer, ggml_backend_buffer_type_t gpu) {
-    const int64_t h=x->ne[0], n=x->ne[1], k=gate->ne[1]/8, shared=3*k;
+
     auto param=[&](const char * name){return ggml_get_tensor(w,name);};
+    const int64_t count=param("router")->ne[1];
+    GGML_ASSERT(count==5 || count==40);
+    const int64_t top=count/5, h=x->ne[0], n=x->ne[1];
+    GGML_ASSERT(gate->ne[1]%(8*top)==0);
+    const int64_t k=gate->ne[1]/(8*top), shared=3*k*top;
+    const int64_t aligned=k/32*32;
+    GGML_ASSERT(aligned>0 && shared%32==0);
+    if (aligned!=k) {
+        auto * tail=param("down_tail");
+        GGML_ASSERT(tail && tail->ne[0]==k-aligned && tail->ne[1]==h && tail->ne[2]==count);
+    }
     auto * scores=ggml_add(g,ggml_mul_mat(g,param("router"),ggml_rms_norm(g,x,1e-12f)),param("bias"));
-    auto * route=ggml_argmax(g,scores);
+    auto * route=top==1 ? ggml_argmax(g,scores) : ggml_cont(g,ggml_argsort_top_k(g,scores,top));
     ggml_format_name(route,"expert-route-%d",layer);
-    auto * ids=ggml_reshape_2d(g,route,1,n);
+    auto * ids=ggml_reshape_2d(g,route,top,n);
     expert_cache * cache=nullptr;
     ggml_tensor * slots=nullptr;
     const bool overlap=std::getenv("FFN_OVERLAP_CACHE") != nullptr;
     if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
+        GGML_ASSERT(top==1 && "RAM cache only supports 3+1");
         int size=std::atoi(value);
         GGML_ASSERT(size>=1 && size<=3);
         GGML_ASSERT(!overlap || (size==1 && std::getenv("FFN_PACKED_CACHE") && n==1));
@@ -63,7 +75,7 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         x=ggml_add(g,x,ggml_scale(g,ggml_cast(g,slots,GGML_TYPE_F32),0.0f));
     }
     auto project=[&](ggml_tensor * weight, bool optional, bool output, ggml_tensor * input){
-        int64_t cols=output ? (optional?k:shared) : h;
+        int64_t cols=output ? (optional?aligned:shared) : h;
         int64_t rows=output ? h : (optional?k:shared);
         if (cache) {
             int j=weight==gate?0:(weight==up?1:2);
@@ -73,8 +85,15 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         size_t pitch=ggml_row_size(weight->type,cols);
         if (!optional) return ggml_mul_mat(g,ggml_view_2d(g,weight,cols,rows,pitch,0),input);
         size_t offset=output ? ggml_row_size(weight->type,shared)*h : ggml_row_size(weight->type,h)*shared;
-        auto * experts=ggml_view_3d(g,weight,cols,rows,5,pitch,pitch*rows,offset);
-        return ggml_mul_mat_id(g,experts,ggml_reshape_3d(g,input,cols,1,n),ids);
+        auto * experts=ggml_view_3d(g,weight,cols,rows,count,pitch,pitch*rows,offset);
+        if (!output) return ggml_mul_mat_id(g,experts,ggml_reshape_3d(g,input,cols,1,n),ids);
+        if (aligned==k) return ggml_mul_mat_id(g,experts,input,ids);
+        auto slice=[&](int64_t start,int64_t len){
+            return ggml_cont(g,ggml_view_3d(g,input,len,top,n,input->nb[1],input->nb[2],start*input->nb[0]));
+        };
+        auto * main_part=ggml_mul_mat_id(g,experts,slice(0,aligned),ids);
+        auto * tail_part=ggml_mul_mat_id(g,param("down_tail"),slice(aligned,k-aligned),ids);
+        return ggml_add(g,main_part,tail_part);
     };
     auto activate=[&](bool opt){
         return ggml_mul(g,ggml_silu(g,project(gate,opt,false,x)),project(up,opt,false,x));
@@ -85,10 +104,16 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         // The optional path waits for both the copy and the shared FFN.
         slots=ggml_map_custom2(g,slots,base,wait_cache_slot,1,cache);
     }
-    auto * extra=ggml_reshape_2d(g,project(down,true,true,activate(true)),h,n);
+    auto sum_selected=[&](ggml_tensor * t){
+        if (top==1) return ggml_reshape_2d(g,t,h,n);
+        auto * by_expert=ggml_cont(g,ggml_permute(g,t,1,0,2,3));
+        return ggml_reshape_2d(g,ggml_sum_rows(g,by_expert),h,n);
+    };
+    auto * extra=sum_selected(project(down,true,true,activate(true)));
     auto * low=ggml_mul_mat_id(g,param("a"),ggml_reshape_3d(g,z,shared,1,n),ids);
-    auto * residual=ggml_reshape_2d(g,ggml_mul_mat_id(g,param("b"),low,ids),h,n);
-    auto * bias=ggml_get_rows(g,param("offset"),ggml_reshape_1d(g,ids,n));
-    return ggml_add(g,ggml_mul(g,ggml_add(g,base,extra),param("scale")),ggml_add(g,residual,bias));
+    auto * residual=ggml_mul_mat_id(g,param("b"),low,ids);
+    auto * bias=ggml_get_rows(g,param("offset"),ggml_reshape_1d(g,ids,top*n));
+    auto * correction=sum_selected(ggml_add(g,residual,ggml_reshape_3d(g,bias,h,top,n)));
+    if (top>1) correction=ggml_scale(g,correction,1.0f/top);
+    return ggml_add(g,ggml_mul(g,ggml_add(g,base,extra),param("scale")),correction);
 }
-
