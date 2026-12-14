@@ -41,11 +41,11 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
 
     auto param=[&](const char * name){return ggml_get_tensor(w,name);};
     const int64_t count=param("router")->ne[1];
-    GGML_ASSERT(count==5 || count==40);
+    GGML_ASSERT(count==5 || count==15 || count==40);
     const int64_t top=count/5, h=x->ne[0], n=x->ne[1];
-    GGML_ASSERT(gate->ne[1]%(8*top)==0);
-    const int64_t k=gate->ne[1]/(8*top), shared=3*k*top;
-    const int64_t aligned=k/32*32;
+    const int64_t shared=param("a")->ne[0];
+    const int64_t aligned=(gate->ne[1]-shared)/count/32*32;
+    const int64_t k = count==15 ? aligned+param("gate_tail")->ne[1] : gate->ne[1]/(8*top);
     GGML_ASSERT(aligned>0 && shared%32==0);
     if (aligned!=k) {
         auto * tail=param("down_tail");
@@ -59,6 +59,7 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     ggml_tensor * slots=nullptr;
     const bool overlap=std::getenv("FFN_OVERLAP_CACHE") != nullptr;
     if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
+        GGML_ASSERT(count != 15 && "RAM expert cache is not implemented for 9+3");
         GGML_ASSERT(n==1 && "RAM cache requires single-token batches");
         int size=std::atoi(value);
         GGML_ASSERT(size>=top && size<=count);
@@ -76,7 +77,7 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     }
     auto project=[&](ggml_tensor * weight, bool optional, bool output, ggml_tensor * input){
         int64_t cols=output ? (optional?aligned:shared) : h;
-        int64_t rows=output ? h : (optional?k:shared);
+        int64_t rows=output ? h : (optional?(count==15?aligned:k):shared);
         if (cache) {
             int j=weight==gate?0:(weight==up?1:2);
             if (!optional) return ggml_mul_mat(g,cache->shared[j],input);
@@ -93,7 +94,14 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         if (!optional) return ggml_mul_mat(g,ggml_view_2d(g,weight,cols,rows,pitch,0),input);
         size_t offset=output ? ggml_row_size(weight->type,shared)*h : ggml_row_size(weight->type,h)*shared;
         auto * experts=ggml_view_3d(g,weight,cols,rows,count,pitch,pitch*rows,offset);
-        if (!output) return ggml_mul_mat_id(g,experts,ggml_reshape_3d(g,input,cols,1,n),ids);
+        if (!output) {
+            auto * main_part=ggml_mul_mat_id(g,experts,ggml_reshape_3d(g,input,cols,1,n),ids);
+            if (count!=15) return main_part;
+            auto * side=param(weight==gate?"gate_tail":"up_tail");
+            GGML_ASSERT(side && side->ne[0]==h && side->ne[1]==k-aligned && side->ne[2]==count);
+            auto * tail_part=ggml_mul_mat_id(g,side,ggml_reshape_3d(g,input,cols,1,n),ids);
+            return ggml_concat(g,main_part,tail_part,0);
+        }
         if (aligned==k) return ggml_mul_mat_id(g,experts,input,ids);
         auto slice=[&](int64_t start,int64_t len){
             return ggml_cont(g,ggml_view_3d(g,input,len,top,n,input->nb[1],input->nb[2],start*input->nb[0]));
