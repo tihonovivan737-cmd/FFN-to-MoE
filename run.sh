@@ -5,9 +5,10 @@ MODEL=${MODEL:-"$HOME/models/Qwen3.8-27B-Q8_0/Qwen3.8-27B-Q8_0.gguf"}
 EXPERT_GROUPS=${EXPERT_GROUPS:-8}
 case "$EXPERT_GROUPS" in
     8) RUN=${RUN:-run} ;;
+    16) RUN=${RUN:-run-16-fp16} ;;
     24) RUN=${RUN:-run-24-fp16} ;;
     64) RUN=${RUN:-run-64-fp16} ;;
-    *) echo "EXPERT_GROUPS must be 8, 24 or 64" >&2; exit 1 ;;
+    *) echo "EXPERT_GROUPS must be 8, 16, 24 or 64" >&2; exit 1 ;;
 esac
 if [[ -e "$RUN/packed" ]]; then
     echo "$RUN/packed already exists. Choose a fresh RUN." >&2

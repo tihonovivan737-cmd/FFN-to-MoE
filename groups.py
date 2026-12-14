@@ -8,7 +8,7 @@ def activation(m,x):
     return m.act_fn(m.gate_proj(x))*m.up_proj(x)
 def mixed_groups(m,x,layer,groups=8):
     width=m.intermediate_size if hasattr(m,"intermediate_size") else m.up_proj.out_features
-    if groups not in (8,24,64) or width % 8 or (groups != 24 and width % groups):
+    if groups not in (8,16,24,64) or width % 8 or (groups != 24 and width % groups):
         raise ValueError(f"Invalid FFN width {width} for {groups} groups")
     shared=3*width//8
     count=groups*5//8

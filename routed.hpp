@@ -41,7 +41,7 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
 
     auto param=[&](const char * name){return ggml_get_tensor(w,name);};
     const int64_t count=param("router")->ne[1];
-    GGML_ASSERT(count==5 || count==15 || count==40);
+    GGML_ASSERT(count==5 || count==10 || count==15 || count==40);
     const int64_t top=count/5, h=x->ne[0], n=x->ne[1];
     const int64_t shared=param("a")->ne[0];
     const int64_t aligned=(gate->ne[1]-shared)/count/32*32;

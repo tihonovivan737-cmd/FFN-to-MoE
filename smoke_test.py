@@ -51,4 +51,5 @@ def validate(root, groups):
             start=end
 
 check(8,256)
+check(16,17408)
 check(64,17408)

@@ -114,7 +114,7 @@ def main():
     p.add_argument("--run", type=Path, default=Path("run"))
     p.add_argument("--epochs", type=int, default=16)
     p.add_argument("--activations", type=Path)
-    p.add_argument("--groups", type=int, choices=(8,24,64), default=8)
+    p.add_argument("--groups", type=int, choices=(8,16,24,64), default=8)
     args = p.parse_args()
     torch.manual_seed(42)
     reader = gguf.GGUFReader(args.model)

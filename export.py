@@ -43,7 +43,7 @@ def main():
             else:
                 width = len(groups[1])
                 aligned = width//32*32
-            if len(groups) not in (6,16,41) or len(groups)-1 != len(s["weight"]):
+            if len(groups) not in (6,11,16,41) or len(groups)-1 != len(s["weight"]):
                 raise ValueError(f"Unexpected router shape in {file}")
             for name in ("gate", "up", "down"):
                 t = tensors[f"blk.{idx}.ffn_{name}.weight"]
