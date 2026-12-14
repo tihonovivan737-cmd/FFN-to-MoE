@@ -24,5 +24,5 @@ if new not in src:
     src = src.replace(old,new)
 if path.read_text() != src:
     path.write_text(src)
-for name in ("expert_cache.hpp","routed.hpp"):
+for name in ("expert_cache.hpp","hybrid.hpp","routed.hpp"):
     shutil.copyfile(Path(__file__).with_name(name),root/name)

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include "hybrid.hpp"
 
 // Single-model CLI process. Keep the sidecar tensors alive across graph rebuilds.
 static ggml_context * router_weights(int layer, ggml_backend_buffer_type_t buft) {
@@ -58,7 +59,20 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     expert_cache * cache=nullptr;
     ggml_tensor * slots=nullptr;
     const bool overlap=std::getenv("FFN_OVERLAP_CACHE") != nullptr;
-    if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
+    hybrid_ffn * hybrid=nullptr;
+    auto * original_x=x;
+    if (const char * root=std::getenv("FFN_HYBRID")) {
+        GGML_ASSERT(count==10 && aligned==k && !overlap && !std::getenv("FFN_RAM_SLOTS") && !std::getenv("FFN_PACKED_CACHE"));
+        static std::map<int,hybrid_ffn> states;
+        hybrid=&states[layer];
+        if (!hybrid->mask) hybrid->init(root,layer,gpu,gate,up,down,param("bias"));
+        cache=&hybrid->storage;
+        original_x=ggml_cont(g,x);
+        slots=ggml_map_custom2(g,ids,original_x,hybrid_start,1,hybrid);
+        // Schedule the CPU branch before the shared GPU matmuls.
+        auto * dep=ggml_sum_rows(g,ggml_cast(g,slots,GGML_TYPE_F32));
+        x=ggml_add(g,x,ggml_scale(g,dep,0.0f));
+    } else if (const char * value=std::getenv("FFN_RAM_SLOTS")) {
         GGML_ASSERT(count != 15 && "RAM expert cache is not implemented for 9+3");
         GGML_ASSERT(n==1 && "RAM cache requires single-token batches");
         int size=std::atoi(value);
@@ -124,11 +138,20 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
         auto * by_expert=ggml_cont(g,ggml_permute(g,t,1,0,2,3));
         return ggml_reshape_2d(g,ggml_sum_rows(g,by_expert),h,n);
     };
-    auto * extra=sum_selected(project(down,true,true,activate(true)));
+    auto * selected=project(down,true,true,activate(true));
+    if (hybrid) {
+        auto * flags=ggml_get_rows(g,hybrid->mask,ggml_reshape_1d(g,ids,top*n));
+        selected=ggml_mul(g,selected,ggml_reshape_3d(g,flags,1,top,n));
+    }
+    auto * combined=ggml_add(g,base,sum_selected(selected));
+    if (hybrid) {
+        auto * cold=ggml_map_custom2(g,original_x,slots,hybrid_finish,1,hybrid);
+        combined=ggml_add(g,combined,cold);
+    }
     auto * low=ggml_mul_mat_id(g,param("a"),ggml_reshape_3d(g,z,shared,1,n),ids);
     auto * residual=ggml_mul_mat_id(g,param("b"),low,ids);
     auto * bias=ggml_get_rows(g,param("offset"),ggml_reshape_1d(g,ids,top*n));
     auto * correction=sum_selected(ggml_add(g,residual,ggml_reshape_3d(g,bias,h,top,n)));
     if (top>1) correction=ggml_scale(g,correction,1.0f/top);
-    return ggml_add(g,ggml_mul(g,ggml_add(g,base,extra),param("scale")),correction);
+    return ggml_add(g,ggml_mul(g,combined,param("scale")),correction);
 }

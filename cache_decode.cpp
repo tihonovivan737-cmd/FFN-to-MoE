@@ -1,3 +1,4 @@
+#include "placement.hpp"
 #include "llama.h"
 #include "ggml-backend.h"
 #include <algorithm>
@@ -37,21 +38,7 @@ int main(int argc,char **argv) {
     std::vector<float> split(llama_max_devices());
     split.at(0)=split.at(1)=1;
     mp.tensor_split=split.data();
-    std::vector<std::string> patterns;
-    std::vector<llama_model_tensor_buft_override> overrides;
-    if (std::getenv("FFN_RAM_SLOTS")) {
-        auto host=ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
-        for (auto & entry:std::filesystem::directory_iterator(std::getenv("FFN_ROUTER_DIR"))) {
-            auto stem=entry.path().stem().string();
-            if (stem.empty() || stem.find_first_not_of("0123456789")!=std::string::npos ||
-                entry.path().extension()!=".gguf") continue;
-            patterns.push_back("^blk\\."+stem+"\\.ffn_(gate|up|down)\\.weight$");
-        }
-        GGML_ASSERT(!patterns.empty());
-        for (auto & pattern:patterns) overrides.push_back({pattern.c_str(),host});
-        overrides.push_back({nullptr,nullptr});
-        mp.tensor_buft_overrides=overrides.data();
-    }
+    host_placement placement(mp);
     auto model=llama_model_load_from_file(argv[1],mp);
     if (!model) return 1;
     std::string prefix=argv[3];

@@ -6,7 +6,7 @@ set(LLAMA_BUILD_TOOLS ON CACHE BOOL "Build benchmark and perplexity tools" FORCE
 add_subdirectory(llama.cpp)
 if(GGML_CUDA)
     find_package(CUDAToolkit REQUIRED)
-    target_link_libraries(llama PRIVATE CUDA::cudart)
+    target_link_libraries(llama PRIVATE CUDA::cudart ggml-cpu)
 endif()
 add_executable(capture capture.cpp)
 target_link_libraries(capture PRIVATE llama ggml)

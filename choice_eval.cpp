@@ -1,3 +1,4 @@
+#include "placement.hpp"
 #include "llama.h"
 #include "ggml-backend.h"
 #include <algorithm>
@@ -18,6 +19,7 @@ int main(int argc, char **argv) {
     std::vector<float> split(llama_max_devices(), 0.f);
     split.at(0) = split.at(1) = 1.f;
     mp.tensor_split = split.data();
+    host_placement placement(mp);
     auto * model = llama_model_load_from_file(argv[1], mp);
     if (!model) return 1;
     auto cp = llama_context_default_params();
