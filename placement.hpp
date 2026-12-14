@@ -11,7 +11,7 @@ struct host_placement {
     std::vector<std::string> patterns;
     std::vector<llama_model_tensor_buft_override> overrides;
     explicit host_placement(llama_model_params & mp) {
-        if (std::getenv("FFN_RAM_SLOTS") || std::getenv("FFN_HYBRID")) {
+        if (std::getenv("FFN_MERGED") || std::getenv("FFN_RAM_SLOTS") || std::getenv("FFN_HYBRID")) {
             auto host=ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
             for (auto & entry:std::filesystem::directory_iterator(std::getenv("FFN_ROUTER_DIR"))) {
                 auto stem=entry.path().stem().string();

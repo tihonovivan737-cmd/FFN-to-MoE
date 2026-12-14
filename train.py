@@ -39,7 +39,11 @@ def inputs(file, width):
 
 def fit_layer(m, x, test, index, epochs, groups=8):
     order = mixed_groups(m, x, index, groups)
-    count, top = len(order)-1, groups//8
+    return fit_routes(m, x, test, index, epochs, groups, order, groups//8, details)
+
+
+def fit_routes(m, x, test, index, epochs, groups, order, top, details):
+    count = len(order)-1
 
     def choose(scores):
         return scores.topk(top, dim=1).indices

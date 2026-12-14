@@ -43,10 +43,18 @@ static ggml_tensor * routed_ffn(ggml_context * g, ggml_context * w, ggml_tensor 
     auto param=[&](const char * name){return ggml_get_tensor(w,name);};
     const int64_t count=param("router")->ne[1];
     GGML_ASSERT(count==5 || count==10 || count==15 || count==40);
-    const int64_t top=count/5, h=x->ne[0], n=x->ne[1];
+    const bool merged=ggml_get_tensor(w,"merged_gate")!=nullptr;
+    GGML_ASSERT(merged == (std::getenv("FFN_MERGED")!=nullptr));
+    if (merged) {
+        GGML_ASSERT(count==5 && !std::getenv("FFN_RAM_SLOTS") && !std::getenv("FFN_HYBRID"));
+        gate=param("merged_gate");
+        up=param("merged_up");
+        down=param("merged_down");
+    }
+    const int64_t top=merged?2:count/5, h=x->ne[0], n=x->ne[1];
     const int64_t shared=param("a")->ne[0];
     const int64_t aligned=(gate->ne[1]-shared)/count/32*32;
-    const int64_t k = count==15 ? aligned+param("gate_tail")->ne[1] : gate->ne[1]/(8*top);
+    const int64_t k = count==15 ? aligned+param("gate_tail")->ne[1] : (gate->ne[1]-shared)/count;
     GGML_ASSERT(aligned>0 && shared%32==0);
     if (aligned!=k) {
         auto * tail=param("down_tail");
