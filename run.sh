@@ -73,5 +73,6 @@ else
     done
 fi
 python train.py "$MODEL" --run "$RUN" --activations "${REUSE_FROM:-$RUN}" --epochs "${EPOCHS:-16}" --groups "$EXPERT_GROUPS"
+if [[ ${1:-} == --train-only ]]; then exit 0; fi
 python export.py "$MODEL" --run "$RUN"
 MODEL="$MODEL" RUN="$RUN" bash evaluate.sh
