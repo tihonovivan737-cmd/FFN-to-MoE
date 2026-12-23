@@ -8,21 +8,21 @@ from compare_tasks import measure, nv, prepare
 from hybrid import prompts
 
 
-def main():
-    dense,run,merged=map(Path,sys.argv[1:])
+def compare(dense, run, merged=None):
     packed=run/"packed"
-    for folder in (packed,merged):
+    for folder in (packed,merged) if merged else (packed,):
         if not (folder/"READY").exists() or len(list(folder.glob("[0-9]*.gguf")))!=32:
             raise RuntimeError(f"Incomplete export {folder}")
-    out=Path(tempfile.mkdtemp(prefix="compare-",dir=merged))
+    out=Path(tempfile.mkdtemp(prefix="compare-",dir=merged or run))
     print("Results",out,flush=True)
     prompts(out/"prompts",run/"eval.jsonl",0,2)
     base={k:v for k,v in os.environ.items() if not k.startswith("FFN_")}
     modes={
         "dense":(dense,base),
         "resident":(packed/"routed.gguf",dict(base,FFN_ROUTER_DIR=str(packed.resolve()))),
-        "merged":(dense,dict(base,FFN_ROUTER_DIR=str(merged.resolve()),FFN_MERGED="1")),
     }
+    if merged:
+        modes["merged"]=(dense,dict(base,FFN_ROUTER_DIR=str(merged.resolve()),FFN_MERGED="1"))
     results={}
     def save(name):
         print(name,results[name],flush=True)
@@ -59,7 +59,8 @@ def main():
             (out/"predictions.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
     finally:
         nv.nvmlShutdown()
+    return out
 
 
 if __name__=="__main__":
-    main()
+    compare(*map(Path,sys.argv[1:]))
