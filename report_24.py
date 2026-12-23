@@ -26,7 +26,7 @@ def scores(rows, limit):
 def baseline(run, mode):
     speed = json.loads((run/f"{mode}-speed.json").read_text())[0]["avg_ts"]
     log = (run/f"{mode}-ppl.log").read_text(errors="replace")
-    matches = re.findall(r"Final estimate of PPL\s*=\s*([0-9.]+)",log,re.I)
+    matches = re.findall(r"Final estimate(?: of|:)\s*PPL\s*=\s*([0-9.]+)",log,re.I)
     return dict(bench_tok_s=speed, ppl=float(matches[-1]) if matches else None)
 
 

@@ -48,7 +48,7 @@ def main():
     if not source.exists():
         source=run/"eval.jsonl"
     prompts(out/"calibration",source,0,8)
-    prompts(out/"test",run/"eval.jsonl",8,2)
+    prompts(out/"test",run/"eval.jsonl",int(os.getenv("HYBRID_TEST_START","8")),2)
     model=packed/"routed.gguf"
     def decode(name, environment, profile=False):
         ref="-" if profile or name=="resident" else out/"resident.tokens"
